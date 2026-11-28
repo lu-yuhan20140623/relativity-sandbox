@@ -1,0 +1,615 @@
+'use strict';
+
+/* ================= SECTION: world & bodies ================= */
+const G = 1;
+const SOFT = 0.6;
+const MAX_BODIES = 220;
+/* 相对论标度：G=1 时 c 取 140 模拟单位/秒，使 c 与沙盘引力尺度同量级 */
+const C_SIM = 140;
+const C2 = C_SIM * C_SIM;
+const pendingFragments = [];
+const jetParticles = [];
+const gwRipples = [];
+const world = {
+  bodies: [],
+  particles: [],
+  simTime: 0,
+  collisions: 0,
+  preset: 'solar'
+};
+let selected = null;
+let uiDirty = false;
+let running = true;
+let speed = 1;
+const flags = {
+  trails: true, orbits: true, labels: true, grid: true, fragments: true, rings: true,
+  lens: true, tidal: true, reltime: true, vectors: false
+};
+let spawnMode = false;
+let spawnKind = 'planet';
+
+/* ================= SECTION: relativity helpers ================= */
+function isBH(b) { return !!b && (b.type === 'bh' || b.type === 'blackhole'); }
+function schwarzschild(mass) { return 2 * G * mass / C2; }
+function speedBeta(b) { return clamp(b.velocity.length() / C_SIM, 0, 0.999999); }
+function lorentzGamma(beta) { return 1 / Math.sqrt(Math.max(1e-12, 1 - beta * beta)); }
+/* 弱场近似：外部引力势 + 视界附近修正，再乘狭义相对论时间膨胀 */
+function timeFactor(b) {
+  const sr = Math.sqrt(Math.max(1e-6, 1 - speedBeta(b) * speedBeta(b)));
+  let potential = 0;
+  for (let i = 0; i < world.bodies.length; i++) {
+    const o = world.bodies[i];
+    if (o === b || !o.alive) continue;
+    const d = Math.max(o.position.distanceTo(b.position), o.radius * 0.5, 0.05);
+    potential += schwarzschild(o.mass) / d;
+  }
+  if (isBH(b)) potential += Math.min(0.98, schwarzschild(b.mass) / Math.max(b.radius, 0.05));
+  return sr * Math.sqrt(clamp(1 - potential, 0.02, 1));
+}
+function formatProperTime(sec) {
+  sec = Math.max(0, sec || 0);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = Math.floor(sec) % 60;
+  return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+function showSubtitle(text, type) {
+  const wrap = document.getElementById('subtitles');
+  if (!wrap) return;
+  const div = document.createElement('div');
+  div.className = 'subtitle ' + (type || 'info');
+  div.textContent = text;
+  wrap.appendChild(div);
+  while (wrap.children.length > 4) wrap.removeChild(wrap.firstChild);
+  setTimeout(() => { div.classList.add('out'); setTimeout(() => div.remove(), 560); }, 3200);
+}
+function addRipple(p, amp) {
+  gwRipples.push({ x: p.x, y: p.y, z: p.z, t: world.simTime, amp: amp || 1 });
+  if (gwRipples.length > 24) gwRipples.shift();
+}
+function makeDisk(b) {
+  b.disk = [];
+  for (let i = 0; i < 150; i++) {
+    const r = b.radius * (1.5 + Math.random() * 4.4);
+    b.disk.push({
+      a: Math.random() * TAU, r: r,
+      h: (Math.random() - 0.5) * b.radius * 0.35,
+      s: 0.45 + Math.random() * 1.15
+    });
+  }
+}
+
+/* ================= SECTION: stellar evolution ================= */
+/* 演化阈值均为模拟单位；质量/密度由滑块改动或合并后自动重新判定 */
+const TYPE_LOOK = {
+  debris:      { label: '碎片',   color: '#9fb3c8', glow: 0.2 },
+  planet:      { label: '行星',   color: '#5fd6ff', glow: 0.45 },
+  moon:        { label: '卫星',   color: '#c8c8c8', glow: 0.3 },
+  reddwarf:    { label: '红矮星', color: '#ff6b5a', glow: 0.78 },
+  star:        { label: '主序星', color: '#ffd479', glow: 0.85 },
+  bluegiant:   { label: '蓝巨星', color: '#a8e0ff', glow: 0.98 },
+  whitedwarf:  { label: '白矮星', color: '#eaf4ff', glow: 0.72 },
+  neutronstar: { label: '中子星', color: '#cfe8ff', glow: 0.95 },
+  bh:          { label: '黑洞',   color: '#000000', glow: 0.15 },
+  blackhole:   { label: '黑洞',   color: '#000000', glow: 0.15 },
+  core:        { label: '核心',   color: '#c9a8ff', glow: 0.6 },
+  belt:        { label: '小行星带', color: '#9a8b78', glow: 0.3 },
+  compact:     { label: '致密星', color: '#d0e8ff', glow: 0.7 }
+};
+const EVOLVE = {
+  debrisMax: 0.5,
+  planetMax: 600,
+  redDwarfMax: 8000,
+  starMax: 8000,
+  blueGiantMax: 18000,
+  wdDensity: 2e3,
+  nsDensity: 5e5,
+  bhDensity: 1e8,
+  wdMass: 5000,
+  nsMass: 18000,
+  bhMass: 26000,
+  supernovaMass: 26000
+};
+function isStarLikeType(t) {
+  return t === 'star' || t === 'reddwarf' || t === 'bluegiant';
+}
+function isStarLike(b) { return isStarLikeType(b && b.type); }
+function classifyBody(b, prev) {
+  const M = b.mass, rho = b.density;
+  /* 黑洞一旦形成就不再自动降级，只能手动删除或继续长大 */
+  if (isBH(b)) return 'bh';
+  if (rho >= EVOLVE.bhDensity && M >= EVOLVE.bhMass * 0.4) return 'bh';
+  if (rho >= EVOLVE.nsDensity) return 'neutronstar';
+  /* 致密核心越限：白矮星→中子星→黑洞，由超新星事件接管 */
+  if (prev === 'neutronstar' && M >= EVOLVE.bhMass) return 'bh';
+  if (prev === 'whitedwarf' && M >= EVOLVE.nsMass) return 'neutronstar';
+  if (rho >= EVOLVE.wdDensity && M >= EVOLVE.wdMass) return 'whitedwarf';
+  if (M >= EVOLVE.bhMass) return 'bh';
+  if (M >= EVOLVE.blueGiantMax) return 'bluegiant';
+  if (M >= EVOLVE.starMax) return 'star';
+  if (M >= EVOLVE.planetMax) return 'reddwarf';
+  if (M >= EVOLVE.debrisMax) return 'planet';
+  return 'debris';
+}
+function applyTypeAppearance(b, type) {
+  const look = TYPE_LOOK[type] || TYPE_LOOK.planet;
+  b.type = type;
+  b.color = look.color;
+  b.glow = look.glow;
+  if (isBH(b)) {
+    const rs = schwarzschild(b.mass);
+    if (b.radius < rs * 1.05) {
+      b.radius = rs * 1.05;
+      b.density = b.mass / ((4 / 3) * Math.PI * Math.pow(b.radius, 3));
+    }
+    makeDisk(b);
+  } else if (b.disk) {
+    b.disk = null;
+  }
+}
+function supernova(b, remnant) {
+  const M = b.mass;
+  const eject = Math.max(0, M - Math.max(0.05, M * 0.82));
+  const core = M - eject;
+  b.setMass(core, false);
+  applyTypeAppearance(b, remnant);
+  spawnFlash(b.position.x, b.position.y, b.position.z, '#ffb37a', '#ffffff', Math.min(90, 34 + Math.sqrt(M) * 2));
+  if (eject > 0.5 && flags.fragments && world.bodies.length + pendingFragments.length < MAX_BODIES - 8) {
+    const n = 8;
+    const burst = clamp(Math.sqrt((G * core) / Math.max(b.radius, 0.5)) * 1.8, 3, 80);
+    for (let i = 0; i < n; i++) {
+      const th = Math.random() * TAU;
+      const ph = Math.acos(Math.random() * 2 - 1);
+      const dir = V3(Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th));
+      pendingFragments.push({
+        mass: eject / n,
+        density: 1,
+        color: '#ffb37a',
+        position: b.position.clone().addScaled(dir, b.radius * 2 + 0.5),
+        velocity: b.velocity.clone().addScaled(dir, burst * rand(0.6, 1.4))
+      });
+    }
+  }
+  addRipple(b.position, 1.8);
+  showSubtitle('✦ ' + b.name + ' 超新星爆发 → ' + (TYPE_LOOK[remnant] || TYPE_LOOK.planet).label, 'event');
+}
+function evolveBody(b, quiet) {
+  if (!b || !b.alive || b.type === 'debris') return null;
+  const prev = b.type;
+  const next = classifyBody(b, prev);
+  if (next === prev) return null;
+  const explosive = (isStarLikeType(prev) || prev === 'whitedwarf' || prev === 'neutronstar') &&
+    (next === 'bh' || next === 'neutronstar') &&
+    (b.mass >= EVOLVE.nsMass * 0.9 || prev === 'whitedwarf' || prev === 'neutronstar');
+  if (explosive && !quiet) supernova(b, next);
+  else applyTypeAppearance(b, next);
+  if (!quiet) {
+    if (!explosive) {
+      showSubtitle('✦ ' + b.name + ' 演化为 ' + (TYPE_LOOK[next] || TYPE_LOOK.planet).label,
+        next === 'bh' ? 'event' : 'info');
+    }
+    toast('演化：' + b.name + ' → ' + (TYPE_LOOK[next] || TYPE_LOOK.planet).label);
+    uiDirty = true;
+    if (selected === b) refreshInspector();
+  }
+  return next;
+}
+
+class Body {
+  constructor(opts) {
+    this.id = ++Body._id;
+    this.name = opts.name || '天体';
+    this.color = opts.color || '#7fd8ff';
+    this.type = opts.type || 'planet';
+    this.radius = opts.radius || 2;
+    this.rigidbody = new Rigidbody(opts.mass, opts.position ? opts.position.clone() : new Vector3());
+    if (opts.velocity) this.rigidbody.velocity.copy(opts.velocity);
+    this.density = (opts.density != null && opts.density > 0)
+      ? opts.density
+      : this.rigidbody.mass / ((4 / 3) * Math.PI * Math.pow(Math.max(this.radius, 0.05), 3));
+    if (opts.density != null) this.radius = this.radiusFromMass();
+    this.trail = [];
+    this.trailAt = 0;
+    this.trailDir = null;
+    this.rogueFor = 0;
+    this.alive = true;
+    this.glow = opts.glow !== undefined ? opts.glow : 0.5;
+    this.flash = 0;
+    this.orbit = null;
+    this.properTime = opts.properTime || 0;
+    this.tearing = 0;
+    this.tearTarget = null;
+    this.tearMass0 = 0;
+    this.disk = null;
+    if (isBH(this)) makeDisk(this);
+    this._z = 0; this._sx = 0; this._sy = 0; this._r = 0;
+  }
+  get mass() { return this.rigidbody.mass; }
+  get position() { return this.rigidbody.transform.position; }
+  get velocity() { return this.rigidbody.velocity; }
+  radiusFromMass() {
+    return clamp(Math.cbrt(this.rigidbody.mass / ((4 / 3) * Math.PI * this.density)), 0.05, 180);
+  }
+  setMass(m, evolve) {
+    const mm = Math.max(0.001, Number.isFinite(m) ? m : 0.001);
+    this.rigidbody.mass = mm;
+    this.rigidbody.invMass = 1 / mm;
+    this.radius = this.radiusFromMass();
+    if (isBH(this)) makeDisk(this);
+    if (evolve !== false) evolveBody(this);
+  }
+  setDensity(d, evolve) {
+    this.density = clamp(Number.isFinite(d) ? d : 1, 1e-6, 1e12);
+    this.radius = this.radiusFromMass();
+    if (evolve !== false) evolveBody(this);
+  }
+}
+Body._id = 0;
+
+function addBody(opts) {
+  const b = new Body(opts);
+  world.bodies.push(b);
+  return b;
+}
+
+function computeAccelerations() {
+  const bodies = world.bodies;
+  const n = bodies.length;
+  for (let i = 0; i < n; i++) bodies[i].rigidbody.acceleration.set(0, 0, 0);
+  for (let i = 0; i < n; i++) {
+    const bi = bodies[i];
+    const ai = bi.rigidbody.acceleration;
+    const pi = bi.position;
+    for (let j = i + 1; j < n; j++) {
+      const bj = bodies[j];
+      const pj = bj.position;
+      const dx = pj.x - pi.x;
+      const dy = pj.y - pi.y;
+      const dz = pj.z - pi.z;
+      const d2 = dx * dx + dy * dy + dz * dz + SOFT * SOFT;
+      const invD = 1 / Math.sqrt(d2);
+      const s = G * invD * invD * invD;
+      const aj = bj.rigidbody.acceleration;
+      ai.x += dx * s * bj.mass;
+      ai.y += dy * s * bj.mass;
+      ai.z += dz * s * bj.mass;
+      aj.x -= dx * s * bi.mass;
+      aj.y -= dy * s * bi.mass;
+      aj.z -= dz * s * bi.mass;
+      metrics.gravityPairs++;
+    }
+  }
+  metrics.nbodies += (n * (n - 1)) / 2;
+}
+
+function stepPhysics(dt) {
+  const bodies = world.bodies;
+  const n = bodies.length;
+  for (let i = 0; i < n; i++) {
+    const rb = bodies[i].rigidbody;
+    // 半隐式（leapfrog KDK）第一段：半步加速 + 全程漂移
+    rb.velocity.addScaled(rb.acceleration, dt * 0.5);
+    rb.transform.position.addScaled(rb.velocity, dt);
+    rb.transform.markDirty();
+  }
+  computeAccelerations();
+  for (let i = 0; i < n; i++) {
+    const rb = bodies[i].rigidbody;
+    rb.velocity.addScaled(rb.acceleration, dt * 0.5);
+  }
+  world.simTime += dt;
+  metrics.integrals += n;
+}
+
+/* 碰撞：完全非弹性合并，动量与质量守恒 */
+function resolveCollisions() {
+  const bodies = world.bodies;
+  let merged = false;
+  for (let i = 0; i < bodies.length; i++) {
+    const a = bodies[i];
+    if (!a.alive) continue;
+    for (let j = i + 1; j < bodies.length; j++) {
+      const b = bodies[j];
+      if (!b.alive) continue;
+      const rr = (a.radius + b.radius) * 0.88;
+      if (a.position.distanceToSq(b.position) < rr * rr) {
+        mergeBodies(a, b);
+        merged = true;
+        if (!a.alive) break;
+      }
+    }
+  }
+  if (merged) world.bodies = world.bodies.filter(b => b.alive);
+  if (pendingFragments.length) {
+    for (let i = 0; i < pendingFragments.length; i++) {
+      if (world.bodies.length >= MAX_BODIES) break;
+      const f = pendingFragments[i];
+      const frag = addBody({
+        name: '碎片', mass: f.mass, density: f.density, color: f.color,
+        type: 'debris', glow: 0.1, position: f.position, velocity: f.velocity
+      });
+      frag.trail.push(frag.position.clone());
+    }
+    pendingFragments.length = 0;
+  }
+  /* 合并/新生碎片后立刻重算加速度，避免用旧加速度做半步踢动、破坏动量守恒 */
+  if (merged) computeAccelerations();
+  return merged;
+}
+
+function mergeBodies(a, b) {
+  const big = a.mass >= b.mass ? a : b;
+  const small = big === a ? b : a;
+  const m1 = a.mass, m2 = b.mass;
+  const total = m1 + m2;
+  const px = (a.position.x * m1 + b.position.x * m2) / total;
+  const py = (a.position.y * m1 + b.position.y * m2) / total;
+  const pz = (a.position.z * m1 + b.position.z * m2) / total;
+  const vx = (a.velocity.x * m1 + b.velocity.x * m2) / total;
+  const vy = (a.velocity.y * m1 + b.velocity.y * m2) / total;
+  const vz = (a.velocity.z * m1 + b.velocity.z * m2) / total;
+  const impact = Math.sqrt(
+    (a.velocity.x - b.velocity.x) * (a.velocity.x - b.velocity.x) +
+    (a.velocity.y - b.velocity.y) * (a.velocity.y - b.velocity.y) +
+    (a.velocity.z - b.velocity.z) * (a.velocity.z - b.velocity.z)
+  );
+  const bhMerge = isBH(a) && isBH(b);
+
+  /* 碎片预算：撞击越猛、被撞体越重，抛出的物质越多 */
+  let fragCount = 0;
+  let fragMass = 0;
+  if (flags.fragments && !bhMerge && small.mass > 1.2 && small.type !== 'debris' &&
+      world.bodies.length + pendingFragments.length < MAX_BODIES - 16) {
+    const frac = clamp(0.1 + impact * 0.006, 0.1, 0.34);
+    fragMass = Math.min(small.mass * frac, total * 0.3);
+    fragCount = Math.round(clamp(3 + Math.cbrt(small.mass) * 1.5, 3, 12));
+  }
+  const coreMass = Math.max(total * 0.5, total - fragMass);
+  const spilled = total - coreMass;
+
+  big.setMass(coreMass, false);
+  big.rigidbody.transform.position.set(px, py, pz);
+  big.rigidbody.transform.markDirty();
+  big.flash = 1;
+  big.orbit = null;
+  big.properTime = Math.max(a.properTime, b.properTime);
+  if (bhMerge) {
+    makeDisk(big);
+    addRipple(big.position, 2.2);
+    showSubtitle('⚫ 黑洞合并 · 引力波涟漪向外扩散', 'event');
+  }
+  small.alive = false;
+
+  if (spilled > 1e-4 && fragCount > 0) {
+    const per = spilled / fragCount;
+    /* 抛射速度对齐核心的逃逸速度：一部分碎片飞散，一部分回落形成碎屑环 */
+    const rSpawn = big.radius * 1.32 + 0.2;
+    const vEsc = Math.sqrt((2 * G * coreMass) / Math.max(rSpawn, 0.35));
+    const burst = clamp(vEsc * 0.9 + impact * 0.03, 1.2, 60);
+    const dirs = [];
+    let mx = 0, my = 0, mz = 0;
+    for (let i = 0; i < fragCount; i++) {
+      const th = Math.random() * TAU;
+      const ph = Math.acos(Math.random() * 2 - 1);
+      const dx = Math.sin(ph) * Math.cos(th);
+      const dy = Math.cos(ph);
+      const dz = Math.sin(ph) * Math.sin(th);
+      const sp = burst * rand(0.55, 1.45);
+      dirs.push([dx, dy, dz, sp]);
+      mx += dx * sp; my += dy * sp; mz += dz * sp;
+    }
+    mx /= fragCount; my /= fragCount; mz /= fragCount;
+    /* 核心速度补偿碎片平均动量，保证总动量守恒 */
+    big.rigidbody.velocity.set(
+      vx - (spilled / coreMass) * mx,
+      vy - (spilled / coreMass) * my,
+      vz - (spilled / coreMass) * mz
+    );
+    for (let i = 0; i < fragCount; i++) {
+      const d = dirs[i];
+      pendingFragments.push({
+        mass: per,
+        density: small.density,
+        color: Math.random() > 0.62 ? big.color : small.color,
+        position: new Vector3(
+          px + d[0] * rSpawn,
+          py + d[1] * rSpawn,
+          pz + d[2] * rSpawn
+        ),
+        velocity: new Vector3(vx + d[0] * d[3], vy + d[1] * d[3], vz + d[2] * d[3])
+      });
+    }
+  } else {
+    big.rigidbody.velocity.set(vx, vy, vz);
+  }
+
+  world.collisions++;
+  spawnFlash(px, py, pz, small.color, big.color, Math.min(52, 18 + small.radius * 4));
+
+  if (selected === small) selected = big;
+  if (camera.follow === small) camera.follow = big;
+  if (fragCount > 0) toast('碰撞碎裂：' + small.name + ' 解体为 ' + fragCount + ' 块碎片');
+  else if (total > 200) toast('碰撞合并：' + small.name + ' → ' + big.name);
+  evolveBody(big);
+  uiDirty = true;
+}
+
+/* ================= SECTION: particles ================= */
+function spawnFlash(x, y, z, c1, c2, count) {
+  for (let i = 0; i < count; i++) {
+    const th = Math.random() * TAU;
+    const ph = Math.acos(Math.random() * 2 - 1);
+    const sp = rand(2, 16);
+    world.particles.push({
+      x: x, y: y, z: z,
+      vx: Math.sin(ph) * Math.cos(th) * sp,
+      vy: Math.cos(ph) * sp * 0.7,
+      vz: Math.sin(ph) * Math.sin(th) * sp,
+      life: 1,
+      decay: rand(0.5, 1.4),
+      color: Math.random() > 0.5 ? c1 : c2,
+      size: rand(0.4, 1.6)
+    });
+  }
+  if (world.particles.length > 900) world.particles.splice(0, world.particles.length - 900);
+}
+
+function updateParticles(dt) {
+  const ps = world.particles;
+  for (let i = ps.length - 1; i >= 0; i--) {
+    const p = ps[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.z += p.vz * dt;
+    p.vx *= 0.985; p.vy *= 0.985; p.vz *= 0.985;
+    p.life -= p.decay * dt;
+    if (p.life <= 0) ps.splice(i, 1);
+  }
+}
+
+/* ================= SECTION: black hole / relativity effects ================= */
+function tidalRadius(bh, v) { return bh.radius * 5 + v.radius * 1.6 + 1.2; }
+
+function spawnJet(bh) {
+  const dir = Math.random() < 0.5 ? 1 : -1;
+  const p = bh.position;
+  jetParticles.push({
+    x: p.x + rand(-bh.radius * 0.3, bh.radius * 0.3),
+    y: p.y + dir * bh.radius * 0.9,
+    z: p.z + rand(-bh.radius * 0.3, bh.radius * 0.3),
+    vx: rand(-3, 3), vy: dir * rand(35, 65), vz: rand(-3, 3),
+    life: rand(1.2, 2.4), maxLife: 2.4, size: rand(0.5, 1.4)
+  });
+}
+function updateJets(dt) {
+  for (let i = 0; i < world.bodies.length; i++) {
+    const bh = world.bodies[i];
+    if (!bh.alive || !isBH(bh)) continue;
+    if (Math.random() < 0.55) { spawnJet(bh); spawnJet(bh); }
+  }
+  for (let i = jetParticles.length - 1; i >= 0; i--) {
+    const p = jetParticles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+    p.vy *= 0.994;
+    p.life -= dt;
+    if (p.life <= 0) jetParticles.splice(i, 1);
+  }
+  while (jetParticles.length > 420) jetParticles.shift();
+}
+
+function spawnTidalParticle(bh, v) {
+  const p = v.position.clone().add(V3(rand(-v.radius, v.radius), rand(-v.radius * 0.35, v.radius * 0.35), rand(-v.radius, v.radius)));
+  const outward = p.clone().sub(bh.position);
+  const d = Math.max(outward.length(), 0.1);
+  outward.mul(1 / d);
+  const tangent = V3(-outward.z, rand(-0.25, 0.25), outward.x).normalize();
+  const orbitV = orbitVel(bh.mass, d) * rand(0.65, 1.15);
+  const vel = v.velocity.clone().addScaled(tangent, orbitV).addScaled(outward, rand(2, 8));
+  world.particles.push({
+    x: p.x, y: p.y, z: p.z, vx: vel.x, vy: vel.y, vz: vel.z,
+    life: 1, decay: rand(0.4, 1.1), color: v.color, size: rand(0.4, 1.3)
+  });
+  if (world.particles.length > 900) world.particles.splice(0, world.particles.length - 900);
+}
+function checkTidal() {
+  if (!flags.tidal) return;
+  for (let i = 0; i < world.bodies.length; i++) {
+    const bh = world.bodies[i];
+    if (!bh.alive || !isBH(bh)) continue;
+    for (let j = 0; j < world.bodies.length; j++) {
+      const v = world.bodies[j];
+      if (v === bh || !v.alive || isBH(v) || v.type === 'debris' || v.tearing > 0) continue;
+      if (v.mass > bh.mass * 0.12) continue;
+      if (bh.position.distanceTo(v.position) < tidalRadius(bh, v)) {
+        v.tearing = 1;
+        v.tearTarget = bh;
+        v.tearMass0 = v.mass;
+        addRipple(v.position, 0.7);
+        showSubtitle('⚠ ' + v.name + ' 进入潮汐半径，正在被撕碎', 'event');
+      }
+    }
+  }
+}
+function updateTidal(dtReal, dtSim) {
+  const removed = [];
+  for (let i = 0; i < world.bodies.length; i++) {
+    const b = world.bodies[i];
+    if (!b.alive || !b.tearing) continue;
+    const bh = b.tearTarget;
+    if (!bh || !bh.alive) { b.tearing = 0; b.tearTarget = null; continue; }
+    const toBH = bh.position.clone().sub(b.position);
+    const d = Math.max(toBH.length(), 0.05);
+    toBH.mul(1 / d);
+    b.position.addScaled(toBH, Math.min(3, dtSim * 2.2));
+    const n = 2 + Math.floor(Math.random() * 3);
+    for (let k = 0; k < n; k++) spawnTidalParticle(bh, b);
+    const next = Math.max(0.001, b.mass * Math.pow(0.97, dtSim * 6));
+    b.setMass(next, false);
+    if (d < bh.radius * 1.15 || (b.tearMass0 > 0 && b.mass < b.tearMass0 * 0.12)) {
+      b.alive = false;
+      removed.push(b);
+      addRipple(b.position, 0.9);
+    }
+  }
+  if (removed.length) {
+    world.bodies = world.bodies.filter(b => b.alive);
+    if (selected && !selected.alive) { selected = null; camera.follow = null; }
+    if (camera.follow && !camera.follow.alive) camera.follow = null;
+    showSubtitle('☄ ' + removed.length + ' 个天体被黑洞潮汐撕裂', 'event');
+    uiDirty = true;
+    updatePrediction();
+    refreshInspector();
+  }
+}
+function updateGWaves() {
+  for (let i = gwRipples.length - 1; i >= 0; i--) {
+    if (world.simTime - gwRipples[i].t > 8) gwRipples.splice(i, 1);
+  }
+}
+
+/* ================= SECTION: trails ================= */
+const _trailDir = new Vector3();
+
+/* 采样频率随速度与曲率自适应：速度快、转弯急就密，慢就疏 */
+function sampleTrails() {
+  const bodies = world.bodies;
+  for (let i = 0; i < bodies.length; i++) {
+    const b = bodies[i];
+    if (!flags.trails) { b.trail.length = 0; b.trailDir = null; continue; }
+
+    const speed = b.velocity.length();
+    let cap = b.mass > 200 ? 150 : b.mass > 2 ? 110 : 26;
+    if (speed > 60) cap = Math.min(210, Math.round(cap * 1.5));
+
+    if (!b.trail.length) {
+      b.trail.push(b.position.clone());
+      b.trailAt = world.simTime;
+      b.trailDir = b.velocity.clone().normalize();
+      continue;
+    }
+
+    if (speed < 1e-4) continue;
+    _trailDir.copy(b.velocity);
+    _trailDir.mul(1 / speed);
+
+    let turn = Math.PI;
+    if (b.trailDir && b.trailDir.lengthSq() > 0.5) {
+      turn = Math.acos(clamp(b.trailDir.dot(_trailDir), -1, 1));
+    }
+
+    const last = b.trail[b.trail.length - 1];
+    const moved = b.position.distanceTo(last);
+    const dt = world.simTime - b.trailAt;
+
+    const timeHit = dt > 0.9;
+    const distHit = moved > 14 && dt > 0.06;
+    const turnHit = turn > 0.16 && dt > 0.06;
+
+    if (timeHit || distHit || turnHit) {
+      b.trail.push(b.position.clone());
+      if (b.trail.length > cap) b.trail.splice(0, b.trail.length - cap);
+      b.trailAt = world.simTime;
+      if (b.trailDir) b.trailDir.copy(_trailDir);
+      else b.trailDir = _trailDir.clone();
+    }
+  }
+}
+
