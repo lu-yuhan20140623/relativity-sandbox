@@ -51,6 +51,7 @@
       <div class="insp-title"><i id="inspDot"></i><span id="inspName">—</span></div>
       <div class="kv"><span>演化类型</span><b id="inspType">—</b></div>
       <div class="kv"><span>质量</span><b id="inspMass">—</b></div>
+      <div class="kv"><span>太阳质量</span><b id="inspSolar">—</b></div>
       <div class="kv"><span>半径</span><b id="inspRadius">—</b></div>
       <div class="kv"><span>速度</span><b id="inspSpeed">—</b></div>
       <div class="kv"><span>密度</span><b id="inspDensity">—</b></div>
@@ -62,7 +63,7 @@
       <div class="kv"><span>史瓦西半径 rₛ</span><b id="inspRs">—</b></div>
       <div class="kv"><span>致密度 rₛ/R</span><b id="inspCompact">—</b></div>
       <div class="kv"><span>自身固有时</span><b id="inspProper" class="rel">—</b></div>
-      <label class="mass-edit">质量调节 10⁻³—10⁹<input type="range" id="inspMassSlider" min="-3" max="9" step="0.01" value="2"></label>
+      <label class="mass-edit">质量调节 10⁻³—10⁹ · 1 M☉=5000<input type="range" id="inspMassSlider" min="-3" max="9" step="0.01" value="2"></label>
       <label class="mass-edit">密度调节 10⁻⁶—10¹²<input type="range" id="inspDensitySlider" min="-6" max="12" step="0.01" value="0.5"></label>
       <div class="panel-sub">速度矢量</div>
       <div class="vec-inputs">
@@ -165,7 +166,7 @@
     <div class="help-row"><kbd>透镜 / 潮汐</kbd><span>“透镜”弯折时空网格并把黑洞附近的背景星推开；“潮汐”让小天体进入黑洞潮汐半径后被撕碎并抛洒碎片</span></div>
     <div class="help-row"><kbd>黑洞场景</kbd><span>新增“黑洞合并”与“黑洞潮汐”预设：观察吸积盘、双极喷流和引力波涟漪</span></div>
     <div class="help-row"><kbd>V / L / T</kbd><span>切换引力矢量 / 透镜网格 / 潮汐撕裂；空格暂停，R 重置，F 聚焦</span></div>
-    <div class="help-row"><kbd>天体演化</kbd><span>质量/密度滑块可在 10⁻³—10⁹ 与 10⁻⁶—10¹² 间自由调节；合并或调参后自动重新判定类型：行星→红矮星→主序星→蓝巨星，高密度可降为白矮星/中子星，越限会超新星爆发并留下致密核心</span></div>
+    <div class="help-row"><kbd>天体演化 v1.0</kbd><span>1 M☉=5000 模拟单位。13—80 M_J 为褐矮星，低于 13 M_J 降为巨行星、高于 80 M_J 升为主序星；红矮星 0.08—0.5 M☉ 只能是初始低质量恒星，禁止由降级或合并产生。主序星 0.5—8 M☉ 耗尽氢后膨胀为红巨星并抛出外层成白矮星；8—150 M☉ 蓝巨星最终超新星爆发。白矮星超过 1.44 M☉（钱德拉塞卡）坍缩为中子星，核心超过 3 M☉（TOV）必须成为黑洞。演化不可逆。</span></div>
     <button class="modal-close" data-close-modal>开始探索</button>
   </div>
 </div>

@@ -144,7 +144,7 @@ function buildTidal() {
   const M = 20000;
   addBody({ name: '超大质量黑洞', mass: M, radius: 4.2, color: '#000000', type: 'bh', glow: 0.15,
     position: V3(0, 0, 0), velocity: V3(0, 0, 0) });
-  addBody({ name: '伴星', mass: 600, radius: 6, color: '#ffcf8a', type: 'star', glow: 0.85,
+  addBody({ name: '红矮星伴星', mass: 600, radius: 6, color: '#ff6b5a', type: 'reddwarf', glow: 0.78,
     position: V3(125, 0, 0), velocity: V3(0, 0, orbitVel(M, 125) * 0.96) });
   for (let i = 0; i < 4; i++) {
     const r = 52 + i * 14, a = i * 1.7 + 0.3;
@@ -777,6 +777,7 @@ function advance(dtReal) {
     const b = world.bodies[i];
     if (b.alive) b.properTime += simDt * timeFactor(b);
   }
+  updateStellarEvolution(simDt);
   checkTidal();
   updateTidal(dtReal, simDt);
   resolveCollisions();

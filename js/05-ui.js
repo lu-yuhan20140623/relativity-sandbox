@@ -236,6 +236,7 @@ function refreshInspector() {
   document.getElementById('inspName').textContent = b.name;
   document.getElementById('inspType').textContent = (TYPE_LOOK[b.type] || TYPE_LOOK.planet).label;
   document.getElementById('inspMass').textContent = fmtNum(b.mass);
+  document.getElementById('inspSolar').textContent = (b.mass / M_UNIT).toFixed(4) + ' M☉';
   document.getElementById('inspRadius').textContent = fmtNum(b.radius);
   document.getElementById('inspSpeed').textContent = b.velocity.length().toFixed(2);
   document.getElementById('inspDensity').textContent = fmtNum(b.density);
@@ -429,6 +430,7 @@ function refreshHUD() {
   if (selected && selected.alive) {
     document.getElementById('inspType').textContent = (TYPE_LOOK[selected.type] || TYPE_LOOK.planet).label;
     document.getElementById('inspMass').textContent = fmtNum(selected.mass);
+    document.getElementById('inspSolar').textContent = (selected.mass / M_UNIT).toFixed(4) + ' M☉';
     document.getElementById('inspRadius').textContent = fmtNum(selected.radius);
     document.getElementById('inspSpeed').textContent = selected.velocity.length().toFixed(2);
     document.getElementById('inspDist').textContent = selected.position.length().toFixed(1);
@@ -477,7 +479,8 @@ function exportUniverse() {
         mass: r3(b.mass), density: r3(b.density), radius: r3(b.radius),
         position: [r3(b.position.x), r3(b.position.y), r3(b.position.z)],
         velocity: [r3(b.velocity.x), r3(b.velocity.y), r3(b.velocity.z)],
-        properTime: r3(b.properTime)
+        properTime: r3(b.properTime),
+        stellarAge: r3(b.stellarAge || 0)
       });
     }
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -536,7 +539,8 @@ function importUniverseData(data) {
       density: den > 0 ? den : (rad > 0 ? mass / ((4 / 3) * Math.PI * Math.pow(rad, 3)) : 1),
       position: new Vector3(px, py, pz),
       velocity: new Vector3(vx, vy, vz),
-      properTime: isFinite(Number(o.properTime)) ? Number(o.properTime) : 0
+      properTime: isFinite(Number(o.properTime)) ? Number(o.properTime) : 0,
+      stellarAge: isFinite(Number(o.stellarAge)) ? Number(o.stellarAge) : 0
     });
   }
   if (!parsed.length) {
@@ -558,7 +562,7 @@ function importUniverseData(data) {
     const b = addBody({
       name: o.name, mass: o.mass, density: o.density, color: o.color,
       type: o.type, glow: o.glow, position: o.position, velocity: o.velocity,
-      properTime: o.properTime
+      properTime: o.properTime, stellarAge: o.stellarAge
     });
     b.trail.push(b.position.clone());
   }

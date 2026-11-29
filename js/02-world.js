@@ -78,13 +78,16 @@ function makeDisk(b) {
 }
 
 /* ================= SECTION: stellar evolution ================= */
-/* 演化阈值均为模拟单位；质量/密度由滑块改动或合并后自动重新判定 */
+/* 物理修正版 v1.0：1 M☉ = 5000 模拟质量单位；质量决定命运，禁止逆演化 */
+const M_UNIT = 5000;
 const TYPE_LOOK = {
   debris:      { label: '碎片',   color: '#9fb3c8', glow: 0.2 },
-  planet:      { label: '行星',   color: '#5fd6ff', glow: 0.45 },
+  planet:      { label: '巨行星', color: '#5fd6ff', glow: 0.45 },
   moon:        { label: '卫星',   color: '#c8c8c8', glow: 0.3 },
+  brown_dwarf: { label: '褐矮星', color: '#b07a55', glow: 0.32 },
   reddwarf:    { label: '红矮星', color: '#ff6b5a', glow: 0.78 },
   star:        { label: '主序星', color: '#ffd479', glow: 0.85 },
+  redgiant:    { label: '红巨星', color: '#ff7043', glow: 1.0 },
   bluegiant:   { label: '蓝巨星', color: '#a8e0ff', glow: 0.98 },
   whitedwarf:  { label: '白矮星', color: '#eaf4ff', glow: 0.72 },
   neutronstar: { label: '中子星', color: '#cfe8ff', glow: 0.95 },
@@ -95,38 +98,74 @@ const TYPE_LOOK = {
   compact:     { label: '致密星', color: '#d0e8ff', glow: 0.7 }
 };
 const EVOLVE = {
-  debrisMax: 0.5,
-  planetMax: 600,
-  redDwarfMax: 8000,
-  starMax: 8000,
-  blueGiantMax: 18000,
+  brownMin: 0.013 * M_UNIT,     // 13 M_J
+  brownMax: 0.08 * M_UNIT,      // 80 M_J
+  redDwarfMax: 0.5 * M_UNIT,
+  mainSeqMax: 8 * M_UNIT,
+  massiveMax: 150 * M_UNIT,
+  wdLimit: 1.44 * M_UNIT,       // 钱德拉塞卡极限
+  tovLimit: 3 * M_UNIT,         // TOV 极限
   wdDensity: 2e3,
   nsDensity: 5e5,
-  bhDensity: 1e8,
-  wdMass: 5000,
-  nsMass: 18000,
-  bhMass: 26000,
-  supernovaMass: 26000
+  bhDensity: 1e8
 };
 function isStarLikeType(t) {
-  return t === 'star' || t === 'reddwarf' || t === 'bluegiant';
+  return t === 'star' || t === 'reddwarf' || t === 'redgiant' || t === 'bluegiant';
 }
 function isStarLike(b) { return isStarLikeType(b && b.type); }
+function stellarLifetime(b) {
+  const m = Math.max(b.mass / M_UNIT, 0.05);
+  if (b.type === 'redgiant') return clamp(180 / Math.pow(m, 1.5), 40, 600);
+  if (b.type === 'bluegiant') return clamp(240 / Math.pow(m, 1.2), 60, 900);
+  return clamp(1200 / Math.pow(m, 2.5), 120, 4000);
+}
+function remnantFor(b) {
+  if (b.mass >= EVOLVE.tovLimit) return 'bh';
+  if (b.mass >= EVOLVE.wdLimit) return 'neutronstar';
+  return 'whitedwarf';
+}
 function classifyBody(b, prev) {
-  const M = b.mass, rho = b.density;
-  /* 黑洞一旦形成就不再自动降级，只能手动删除或继续长大 */
   if (isBH(b)) return 'bh';
-  if (rho >= EVOLVE.bhDensity && M >= EVOLVE.bhMass * 0.4) return 'bh';
+  const M = b.mass, rho = b.density;
+  if (rho >= EVOLVE.bhDensity && M >= EVOLVE.tovLimit) return 'bh';
   if (rho >= EVOLVE.nsDensity) return 'neutronstar';
-  /* 致密核心越限：白矮星→中子星→黑洞，由超新星事件接管 */
-  if (prev === 'neutronstar' && M >= EVOLVE.bhMass) return 'bh';
-  if (prev === 'whitedwarf' && M >= EVOLVE.nsMass) return 'neutronstar';
-  if (rho >= EVOLVE.wdDensity && M >= EVOLVE.wdMass) return 'whitedwarf';
-  if (M >= EVOLVE.bhMass) return 'bh';
-  if (M >= EVOLVE.blueGiantMax) return 'bluegiant';
-  if (M >= EVOLVE.starMax) return 'star';
-  if (M >= EVOLVE.planetMax) return 'reddwarf';
-  if (M >= EVOLVE.debrisMax) return 'planet';
+
+  /* 致密残骸不可逆向演化；越限则按钱德拉塞卡/TOV 极限坍缩 */
+  if (prev === 'neutronstar') return M >= EVOLVE.tovLimit ? 'bh' : 'neutronstar';
+  if (prev === 'whitedwarf') {
+    if (M >= EVOLVE.tovLimit) return 'bh';
+    if (M >= EVOLVE.wdLimit) return 'neutronstar';
+    return 'whitedwarf';
+  }
+  if (prev === 'redgiant') return remnantFor(b);
+
+  /* 红矮星只能作为初始低质量恒星存在，不能由主序星降级或合并产生 */
+  if (prev === 'reddwarf') {
+    return M >= EVOLVE.redDwarfMax ? 'star' : 'reddwarf';
+  }
+  /* 主序星与蓝巨星也不因质量减少而逆降级 */
+  if (prev === 'star') {
+    if (M >= EVOLVE.massiveMax) return 'bh';
+    if (M >= EVOLVE.mainSeqMax) return 'bluegiant';
+    return 'star';
+  }
+  if (prev === 'bluegiant') {
+    if (M >= EVOLVE.massiveMax) return 'bh';
+    return 'bluegiant';
+  }
+  /* 褐矮星：<13 M_J 降为巨行星；>80 M_J 直接升为主序星 */
+  if (prev === 'brown_dwarf') {
+    if (M >= EVOLVE.brownMax) return 'star';
+    if (M < EVOLVE.brownMin) return 'planet';
+    return 'brown_dwarf';
+  }
+
+  /* 新天体/行星按质量判定；不产生红矮星 */
+  if (M >= EVOLVE.massiveMax) return 'bh';
+  if (M >= EVOLVE.mainSeqMax) return 'bluegiant';
+  if (M >= EVOLVE.brownMax) return 'star';
+  if (M >= EVOLVE.brownMin) return 'brown_dwarf';
+  if (M > 0.05) return 'planet';
   return 'debris';
 }
 function applyTypeAppearance(b, type) {
@@ -171,14 +210,40 @@ function supernova(b, remnant) {
   addRipple(b.position, 1.8);
   showSubtitle('✦ ' + b.name + ' 超新星爆发 → ' + (TYPE_LOOK[remnant] || TYPE_LOOK.planet).label, 'event');
 }
+function shedEnvelope(b) {
+  const core = Math.min(b.mass * 0.45, EVOLVE.wdLimit * 0.92);
+  const lost = b.mass - core;
+  b.setMass(core, false);
+  spawnFlash(b.position.x, b.position.y, b.position.z, '#ff9a6a', '#ffd479', 34);
+  if (core >= EVOLVE.wdLimit) {
+    const remnant = remnantFor(b);
+    applyTypeAppearance(b, remnant);
+    showSubtitle('✦ ' + b.name + ' 核心坍缩 → ' + TYPE_LOOK[remnant].label, 'event');
+  } else {
+    applyTypeAppearance(b, 'whitedwarf');
+    showSubtitle('✦ ' + b.name + ' 抛出外层 → 白矮星', 'info');
+  }
+  if (lost > 0.5 && flags.fragments) {
+    for (let i = 0; i < 6; i++) {
+      const dir = V3(rand(-1, 1), rand(-0.4, 0.4), rand(-1, 1)).normalize();
+      pendingFragments.push({
+        mass: lost / 6, density: 1, color: '#ff9a6a',
+        position: b.position.clone().addScaled(dir, b.radius * 2),
+        velocity: b.velocity.clone().addScaled(dir, rand(4, 18))
+      });
+    }
+  }
+  toast('演化：' + b.name + ' → ' + (TYPE_LOOK[b.type] || TYPE_LOOK.planet).label);
+  uiDirty = true;
+  if (selected === b) refreshInspector();
+}
 function evolveBody(b, quiet) {
   if (!b || !b.alive || b.type === 'debris') return null;
   const prev = b.type;
   const next = classifyBody(b, prev);
   if (next === prev) return null;
   const explosive = (isStarLikeType(prev) || prev === 'whitedwarf' || prev === 'neutronstar') &&
-    (next === 'bh' || next === 'neutronstar') &&
-    (b.mass >= EVOLVE.nsMass * 0.9 || prev === 'whitedwarf' || prev === 'neutronstar');
+    (next === 'bh' || next === 'neutronstar');
   if (explosive && !quiet) supernova(b, next);
   else applyTypeAppearance(b, next);
   if (!quiet) {
@@ -191,6 +256,29 @@ function evolveBody(b, quiet) {
     if (selected === b) refreshInspector();
   }
   return next;
+}
+function updateStellarEvolution(dtSim) {
+  for (let i = 0; i < world.bodies.length; i++) {
+    const b = world.bodies[i];
+    if (!b.alive || !isStarLike(b)) continue;
+    if (b.type === 'reddwarf') continue; /* 红矮星寿命极长，本模拟内不演化 */
+    if (b.stellarAge === undefined) b.stellarAge = 0;
+    b.stellarAge += dtSim;
+    if (b.stellarAge < stellarLifetime(b)) continue;
+    b.stellarAge = 0;
+    if (b.type === 'star') {
+      applyTypeAppearance(b, 'redgiant');
+      showSubtitle('✦ ' + b.name + ' 耗尽核心氢，膨胀为红巨星', 'info');
+      toast('演化：' + b.name + ' → 红巨星');
+      uiDirty = true;
+      if (selected === b) refreshInspector();
+    } else if (b.type === 'bluegiant') {
+      supernova(b, remnantFor(b));
+      if (selected === b) refreshInspector();
+    } else if (b.type === 'redgiant') {
+      shedEnvelope(b);
+    }
+  }
 }
 
 class Body {
@@ -215,6 +303,7 @@ class Body {
     this.flash = 0;
     this.orbit = null;
     this.properTime = opts.properTime || 0;
+    this.stellarAge = opts.stellarAge || 0;
     this.tearing = 0;
     this.tearTarget = null;
     this.tearMass0 = 0;
