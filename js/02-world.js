@@ -229,6 +229,32 @@ function applyTypeAppearance(b, type) {
     b.disk = null;
   }
 }
+/* 演化抛射物成对生成：相对母体的总动量为零，避免残骸被回落碎片撞飞 */
+function spawnBalancedFragments(b, totalMass, count, color, speed, radius) {
+  if (!(totalMass > 0) || !flags.fragments || count <= 0) return 0;
+  const n = count % 2 === 0 ? count : count + 1;
+  if (world.bodies.length + pendingFragments.length + n > MAX_BODIES - 1) return 0;
+  const per = totalMass / n;
+  const r = Math.max(radius, 0.5);
+  for (let i = 0; i < n; i += 2) {
+    const th = Math.random() * TAU;
+    const ph = Math.acos(Math.random() * 2 - 1);
+    const dir = V3(Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th));
+    const s = speed * rand(0.85, 1.15);
+    pendingFragments.push({
+      mass: per, density: 1, color: color,
+      position: b.position.clone().addScaled(dir, r),
+      velocity: b.velocity.clone().addScaled(dir, s)
+    });
+    pendingFragments.push({
+      mass: per, density: 1, color: color,
+      position: b.position.clone().addScaled(dir, -r),
+      velocity: b.velocity.clone().addScaled(dir, -s)
+    });
+  }
+  return n;
+}
+
 function supernova(b, remnant) {
   const M = b.mass;
   const eject = Math.max(0, M - Math.max(0.05, M * 0.82));
@@ -236,21 +262,9 @@ function supernova(b, remnant) {
   b.setMass(core, false);
   applyTypeAppearance(b, remnant);
   spawnFlash(b.position.x, b.position.y, b.position.z, '#ffb37a', '#ffffff', Math.min(90, 34 + Math.sqrt(M) * 2));
-  if (eject > 0.5 && flags.fragments && world.bodies.length + pendingFragments.length < MAX_BODIES - 8) {
-    const n = 8;
-    const burst = clamp(Math.sqrt((G * core) / Math.max(b.radius, 0.5)) * 1.8, 3, 80);
-    for (let i = 0; i < n; i++) {
-      const th = Math.random() * TAU;
-      const ph = Math.acos(Math.random() * 2 - 1);
-      const dir = V3(Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th));
-      pendingFragments.push({
-        mass: eject / n,
-        density: 1,
-        color: '#ffb37a',
-        position: b.position.clone().addScaled(dir, b.radius * 2 + 0.5),
-        velocity: b.velocity.clone().addScaled(dir, burst * rand(0.6, 1.4))
-      });
-    }
+  if (eject > 0.5) {
+    const burst = clamp(Math.sqrt((2 * G * core) / Math.max(b.radius, 0.5)) * 1.25, 8, 160);
+    spawnBalancedFragments(b, eject, 8, '#ffb37a', burst, Math.max(b.radius * 2 + 0.5, 3));
   }
   addRipple(b.position, 1.8);
   showSubtitle('✦ ' + b.name + ' 超新星爆发 → ' + (TYPE_LOOK[remnant] || TYPE_LOOK.planet).label, 'event');
@@ -268,16 +282,9 @@ function shedEnvelope(b) {
     applyTypeAppearance(b, 'whitedwarf');
     showSubtitle('✦ ' + b.name + ' 抛出外层 → 白矮星', 'info');
   }
-  if (lost > 0.5 && flags.fragments &&
-      world.bodies.length + pendingFragments.length < MAX_BODIES - 8) {
-    for (let i = 0; i < 6; i++) {
-      const dir = V3(rand(-1, 1), rand(-0.4, 0.4), rand(-1, 1)).normalize();
-      pendingFragments.push({
-        mass: lost / 6, density: 1, color: '#ff9a6a',
-        position: b.position.clone().addScaled(dir, b.radius * 2),
-        velocity: b.velocity.clone().addScaled(dir, rand(4, 18))
-      });
-    }
+  if (lost > 0.5) {
+    const burst = clamp(Math.sqrt((2 * G * core) / Math.max(b.radius, 0.3)) * 1.25, 12, 160);
+    spawnBalancedFragments(b, lost, 6, '#ff9a6a', burst, Math.max(b.radius * 3, 4));
   }
   toast('演化：' + b.name + ' → ' + (TYPE_LOOK[b.type] || TYPE_LOOK.planet).label);
   uiDirty = true;

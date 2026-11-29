@@ -791,11 +791,17 @@ document.getElementById('evolveRange').addEventListener('input', e => {
   document.getElementById('evolveVal').textContent = formatEvolveLabel();
 });
 document.getElementById('btnInstantEvolve').addEventListener('click', () => {
-  evolveSpeed = EVOLUTION_CONFIG.maxSpeed;
-  const er = document.getElementById('evolveRange');
-  if (er) er.value = 9;
-  document.getElementById('evolveVal').textContent = formatEvolveLabel();
-  toast('演化倍率已拉到瞬时演化');
+  const previous = evolveSpeed;
+  const factors = [];
+  for (let i = 0; i < world.bodies.length; i++) factors[i] = timeFactor(world.bodies[i]);
+  try {
+    evolveSpeed = EVOLUTION_CONFIG.maxSpeed;
+    updateCelestialEvolution(0.5, factors);
+  } finally {
+    evolveSpeed = previous;
+  }
+  syncControls();
+  toast('已执行一步瞬时演化 · 倍率已恢复');
 });
 
 function togglePause() {

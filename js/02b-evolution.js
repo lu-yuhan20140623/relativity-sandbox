@@ -679,7 +679,7 @@ EVOLUTION_STAGES.main_sequence = makeStage({
 
 EVOLUTION_STAGES.subgiant = makeStage({
   category: 'star', nextStage: 'red_giant',
-  duration: function (b) { return yearsToSim(mainSequenceYears(b) * 0.08); },
+  duration: function (b) { return yearsToSim(mainSequenceYears(b) * 0.2); },
   eventName: 'subgiant', notice: null, silent: true,
   update: function (b) {
     const p = stageRatio(b);
@@ -702,7 +702,7 @@ EVOLUTION_STAGES.subgiant = makeStage({
 
 EVOLUTION_STAGES.red_giant = makeStage({
   category: 'star', nextStage: 'helium_burning_giant',
-  duration: function (b) { return yearsToSim(4e8 / Math.pow(Math.max(0.1, massSolar(b)), 1.5)); },
+  duration: function (b) { return yearsToSim(2e9 / Math.pow(Math.max(0.1, massSolar(b)), 1.2)); },
   eventName: 'redGiant', notice: null,
   update: function (b) {
     const p = stageRatio(b);
@@ -731,7 +731,7 @@ EVOLUTION_STAGES.red_giant = makeStage({
 
 EVOLUTION_STAGES.helium_burning_giant = makeStage({
   category: 'star', nextStage: 'asymptotic_giant',
-  duration: function (b) { return yearsToSim(1e8 / Math.pow(Math.max(0.1, massSolar(b)), 1.2)); },
+  duration: function (b) { return yearsToSim(5e8 / Math.pow(Math.max(0.1, massSolar(b)), 1.2)); },
   eventName: 'heliumBurning', notice: null, silent: true,
   update: function (b) {
     const evo = b.evolution;
@@ -754,7 +754,7 @@ EVOLUTION_STAGES.helium_burning_giant = makeStage({
 
 EVOLUTION_STAGES.asymptotic_giant = makeStage({
   category: 'star', nextStage: 'white_dwarf',
-  duration: function (b) { return yearsToSim(2e7 / Math.pow(Math.max(0.1, massSolar(b)), 0.8)); },
+  duration: function (b) { return yearsToSim(1e8 / Math.pow(Math.max(0.1, massSolar(b)), 0.8)); },
   eventName: 'planetaryNebula', notice: null,
   update: function (b) {
     const evo = b.evolution;
@@ -784,7 +784,7 @@ EVOLUTION_STAGES.asymptotic_giant = makeStage({
 
 EVOLUTION_STAGES.red_supergiant = makeStage({
   category: 'star', nextStage: 'advanced_burning',
-  duration: function (b) { return yearsToSim(5e6 / Math.pow(Math.max(1, massSolar(b)), 0.5)); },
+  duration: function (b) { return yearsToSim(2e7 / Math.pow(Math.max(1, massSolar(b)), 0.5)); },
   eventName: 'redSupergiant', notice: null,
   update: function (b) {
     const p = stageRatio(b);
