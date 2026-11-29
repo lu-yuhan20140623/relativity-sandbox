@@ -80,6 +80,11 @@
   font-weight:500;color:#d9ecff;letter-spacing:-.02em}
 .stat b.rel{color:#ffd479}
 .stat b.hot{color:#ff7b6b}
+.event-log{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
+.event-log li{padding:4px 6px;border-radius:6px;background:rgba(255,255,255,.025);
+  border-left:2px solid rgba(255,178,103,.45);font-size:9.5px;color:#8fa6c2;line-height:1.4}
+.event-log li b{color:#ffd7ad;font-weight:500}
+.event-log li time{font-family:ui-monospace,monospace;color:#5f7791;margin-right:5px}
 #relChart{display:block;width:100%;height:104px;margin-top:7px;border-radius:9px;
   background:rgba(4,8,18,.75);border:1px solid rgba(120,200,255,.1)}
 #subtitles{position:fixed;left:50%;bottom:116px;transform:translateX(-50%);z-index:42;

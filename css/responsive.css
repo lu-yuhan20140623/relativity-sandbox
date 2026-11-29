@@ -16,6 +16,8 @@
   .brand h1{font-size:10.5px;letter-spacing:.16em}
   #dock{bottom:10px;gap:8px;padding:8px 9px;justify-content:space-between}
   .speed-box{min-width:92px;flex:1}
+  .evolve-box{min-width:132px;flex:1}
+  .evolve-box .speed-label b{font-size:8px;max-width:110px;overflow:hidden;text-overflow:ellipsis}
   .toggle{padding:7px 8px;font-size:10px}
   #toast{bottom:132px}
   #rightPanel{width:auto}

@@ -219,6 +219,73 @@ function focusBody(b) {
   if (window.innerWidth < 1024) panel.classList.add('open');
 }
 
+const EVOLUTION_EVENT_LABELS = {
+  transition: '阶段变化', warning: '警告', stable_fallback: '安全兜底',
+  ignition: '氢点火', stellarBirth: '恒星诞生', hydrogenExhausted: '氢耗尽',
+  cloudCollapse: '云团坍缩', coreCollapse: '核心坍缩', supernova: '超新星',
+  planetaryNebula: '行星状星云', thermonuclearRunaway: 'Ia 临界',
+  pulsarActive: '脉冲星激活', spinDown: '自转减速', collapseToBlackHole: '坍缩',
+  accretion: '吸积', relativisticJet: '相对论喷流',
+  engulfsInnerBodies: '包层膨胀', shellBurning: '壳层燃烧', supergiant: '超巨星'
+};
+
+function formatCompactYears(years) {
+  const y = Math.max(0, years);
+  if (y >= 1e12) return (y / 1e12).toFixed(y >= 1e13 ? 0 : 1) + ' Tyr';
+  if (y >= 1e9) return (y / 1e9).toFixed(y >= 1e10 ? 0 : 1) + ' Gyr';
+  if (y >= 1e6) return (y / 1e6).toFixed(y >= 1e7 ? 0 : 1) + ' Myr';
+  if (y >= 1e3) return (y / 1e3).toFixed(0) + ' kyr';
+  return y.toFixed(0) + ' yr';
+}
+
+function formatEvolveLabel() {
+  const perSim = EVOLUTION_CONFIG.yearsPerSimSecond * evolveSpeed;
+  const head = evolveSpeed >= 1e6
+    ? '瞬时 ' + evolveSpeed.toExponential(0) + '×'
+    : (evolveSpeed >= 1000 ? fmtNum(evolveSpeed) : Number(evolveSpeed.toFixed(2))) + '×';
+  return head + ' · ≈' + formatCompactYears(perSim) + '/s';
+}
+
+function refreshEvolutionInspector(b) {
+  const evo = b && b.evolution;
+  if (!evo) return;
+  const fuel = evolutionFuelPercent(b);
+  const eta = evolutionEta(b);
+  document.getElementById('inspStage').textContent =
+    stageLabel(evo.stage) + (evo.stableFallback ? ' · 兜底' : '');
+  document.getElementById('inspStageAge').textContent = formatEvolutionYears(simToYears(evo.stageAge));
+  document.getElementById('inspTotalAge').textContent = formatEvolutionYears(simToYears(evo.totalAge));
+  document.getElementById('inspCoreTemp').textContent = fmtNum(evo.coreTemp) + ' K';
+  document.getElementById('inspLuminosity').textContent = fmtNum(b.luminosity) + ' L☉';
+  document.getElementById('inspFuel').textContent =
+    fuel.h.toFixed(1) + '% / ' + fuel.total.toFixed(1) + '%';
+  document.getElementById('inspNextStage').textContent =
+    evo.nextStage ? stageLabel(evo.nextStage) : '终态';
+  document.getElementById('inspEta').textContent =
+    formatEvolutionYears(eta.years) + ' · ' + fmtNum(eta.simSeconds) + 's';
+}
+
+function refreshEvolutionLog() {
+  const el = document.getElementById('evolutionLog');
+  if (!el) return;
+  el.textContent = '';
+  const recent = evolutionEvents.slice(-5).reverse();
+  for (let i = 0; i < recent.length; i++) {
+    const ev = recent[i];
+    const li = document.createElement('li');
+    const time = document.createElement('time');
+    time.textContent = ev.time.toFixed(1);
+    const text = document.createElement('span');
+    const label = EVOLUTION_EVENT_LABELS[ev.eventName] || ev.eventName;
+    text.textContent = ' ' + ev.bodyName + ' · ' + label +
+      (ev.toStage ? ' → ' + stageLabel(ev.toStage) : '');
+    li.appendChild(time);
+    li.appendChild(text);
+    li.title = ev.reason || '';
+    el.appendChild(li);
+  }
+}
+
 function refreshInspector() {
   const empty = document.getElementById('inspEmpty');
   const box = document.getElementById('inspBody');
@@ -249,6 +316,7 @@ function refreshInspector() {
   document.getElementById('inspRs').textContent = fmtNum(rs);
   document.getElementById('inspCompact').textContent = (rs / Math.max(b.radius, 0.05)).toFixed(4);
   document.getElementById('inspProper').textContent = formatProperTime(b.properTime);
+  refreshEvolutionInspector(b);
   const slider = document.getElementById('inspMassSlider');
   slider.value = clamp(Math.log10(Math.max(0.001, b.mass)), -3, 9);
   document.getElementById('btnFocus').textContent = camera.follow === b ? '解除跟随' : '聚焦';
@@ -412,6 +480,10 @@ function refreshHUD() {
   document.getElementById('statTime').textContent = fmtNum(world.simTime);
   document.getElementById('statPairs').textContent = fmtNum(world.bodies.length * (world.bodies.length - 1) / 2);
   document.getElementById('statFPS').textContent = Math.round(fpsSmooth);
+  document.getElementById('statSupernovae').textContent = world.evolutionStats.supernovae;
+  document.getElementById('statBirths').textContent = world.evolutionStats.births;
+  document.getElementById('statRemnants').textContent = world.evolutionStats.remnants;
+  refreshEvolutionLog();
 
   const n = world.bodies.length;
   const pairs = n * (n - 1) / 2;
@@ -442,6 +514,7 @@ function refreshHUD() {
     document.getElementById('inspRs').textContent = fmtNum(rsNow);
     document.getElementById('inspCompact').textContent = (rsNow / Math.max(selected.radius, 0.05)).toFixed(4);
     document.getElementById('inspProper').textContent = formatProperTime(selected.properTime);
+    refreshEvolutionInspector(selected);
   }
   drawRelChart();
 }
@@ -455,16 +528,19 @@ function exportUniverse() {
     const r3 = (v) => Math.round(v * 1000) / 1000;
     const data = {
       app: 'universe-sandbox',
-      version: 1,
+      version: 2,
       savedAt: d.toISOString(),
       simTime: r3(world.simTime),
       collisions: world.collisions,
       preset: world.preset,
       speed: speed,
+      evolveSpeed: evolveSpeed,
+      evolutionStats: Object.assign({}, world.evolutionStats),
       flags: {
         trails: flags.trails, orbits: flags.orbits, labels: flags.labels,
         grid: flags.grid, fragments: flags.fragments, rings: flags.rings,
-        lens: flags.lens, tidal: flags.tidal, reltime: flags.reltime, vectors: flags.vectors
+        lens: flags.lens, tidal: flags.tidal, reltime: flags.reltime,
+        vectors: flags.vectors, evolution: flags.evolution
       },
       camera: {
         target: [r3(camera.target.x), r3(camera.target.y), r3(camera.target.z)],
@@ -480,7 +556,10 @@ function exportUniverse() {
         position: [r3(b.position.x), r3(b.position.y), r3(b.position.z)],
         velocity: [r3(b.velocity.x), r3(b.velocity.y), r3(b.velocity.z)],
         properTime: r3(b.properTime),
-        stellarAge: r3(b.stellarAge || 0)
+        stellarAge: r3(b.stellarAge || 0),
+        temperature: r3(b.temperature),
+        luminosity: r3(b.luminosity),
+        evolution: exportEvolutionState(b.evolution, r3)
       });
     }
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -503,6 +582,10 @@ function syncControls() {
   if (sr) sr.value = speed;
   const sv = document.getElementById('speedVal');
   if (sv) sv.textContent = speed.toFixed(1) + '×';
+  const er = document.getElementById('evolveRange');
+  if (er) er.value = clamp(Math.log10(Math.max(1, evolveSpeed)), 0, 9);
+  const ev = document.getElementById('evolveVal');
+  if (ev) ev.textContent = formatEvolveLabel();
   document.querySelectorAll('[data-flag]').forEach(function (btn) {
     btn.classList.toggle('on', !!flags[btn.dataset.flag]);
   });
@@ -537,10 +620,14 @@ function importUniverseData(data) {
       glow: isFinite(Number(o.glow)) ? Number(o.glow) : 0.5,
       mass: mass,
       density: den > 0 ? den : (rad > 0 ? mass / ((4 / 3) * Math.PI * Math.pow(rad, 3)) : 1),
+      radius: rad > 0 ? rad : undefined,
       position: new Vector3(px, py, pz),
       velocity: new Vector3(vx, vy, vz),
       properTime: isFinite(Number(o.properTime)) ? Number(o.properTime) : 0,
-      stellarAge: isFinite(Number(o.stellarAge)) ? Number(o.stellarAge) : 0
+      stellarAge: isFinite(Number(o.stellarAge)) ? Number(o.stellarAge) : 0,
+      temperature: isFinite(Number(o.temperature)) ? Number(o.temperature) : undefined,
+      luminosity: isFinite(Number(o.luminosity)) ? Number(o.luminosity) : undefined,
+      evolution: o.evolution && typeof o.evolution === 'object' ? o.evolution : null
     });
   }
   if (!parsed.length) {
@@ -548,6 +635,7 @@ function importUniverseData(data) {
     return false;
   }
 
+  resetEvolutionRuntime();
   world.bodies = [];
   world.particles = [];
   world.simTime = isFinite(Number(data.simTime)) ? Number(data.simTime) : 0;
@@ -562,8 +650,16 @@ function importUniverseData(data) {
     const b = addBody({
       name: o.name, mass: o.mass, density: o.density, color: o.color,
       type: o.type, glow: o.glow, position: o.position, velocity: o.velocity,
-      properTime: o.properTime, stellarAge: o.stellarAge
+      properTime: o.properTime, stellarAge: o.stellarAge,
+      temperature: o.temperature, luminosity: o.luminosity, evolution: o.evolution
     });
+    if (o.temperature !== undefined) b.evolution.surfTemp = o.temperature;
+    if (o.luminosity !== undefined) b.evolution.luminosity = o.luminosity;
+    const savedRadius = Number(o.radius);
+    if (isFinite(savedRadius) && savedRadius > 0) {
+      b.radius = clamp(savedRadius, EVOLUTION_CONFIG.minRadius, EVOLUTION_CONFIG.maxRadius);
+      b.density = clamp(b.mass / ((4 / 3) * Math.PI * Math.pow(b.radius, 3)), 1e-6, EVOLUTION_CONFIG.maxDensity);
+    }
     b.trail.push(b.position.clone());
   }
 
@@ -583,6 +679,15 @@ function importUniverseData(data) {
     }
   }
   if (isFinite(Number(data.speed))) speed = clamp(Number(data.speed), 0.1, 8);
+  if (isFinite(Number(data.evolveSpeed))) {
+    evolveSpeed = clamp(Number(data.evolveSpeed), 1, EVOLUTION_CONFIG.maxSpeed);
+  }
+  if (data.evolutionStats && typeof data.evolutionStats === 'object') {
+    for (const k in world.evolutionStats) {
+      const n = Number(data.evolutionStats[k]);
+      world.evolutionStats[k] = Number.isFinite(n) ? Math.max(0, n) : 0;
+    }
+  }
 
   syncControls();
   computeAccelerations();
@@ -680,6 +785,18 @@ document.getElementById('speedRange').addEventListener('input', e => {
   speed = parseFloat(e.target.value);
   document.getElementById('speedVal').textContent = speed.toFixed(1) + '×';
 });
+document.getElementById('evolveRange').addEventListener('input', e => {
+  const power = clamp(parseFloat(e.target.value), 0, 9);
+  evolveSpeed = clamp(Math.pow(10, power), 1, EVOLUTION_CONFIG.maxSpeed);
+  document.getElementById('evolveVal').textContent = formatEvolveLabel();
+});
+document.getElementById('btnInstantEvolve').addEventListener('click', () => {
+  evolveSpeed = EVOLUTION_CONFIG.maxSpeed;
+  const er = document.getElementById('evolveRange');
+  if (er) er.value = 9;
+  document.getElementById('evolveVal').textContent = formatEvolveLabel();
+  toast('演化倍率已拉到瞬时演化');
+});
 
 function togglePause() {
   running = !running;
@@ -690,7 +807,7 @@ function togglePause() {
 const FLAG_LABELS = {
   trails: '轨迹', orbits: '轨道预测', rings: '定轨环', labels: '标签',
   grid: '时空网格', fragments: '碰撞碎片', lens: '引力透镜',
-  tidal: '潮汐撕裂', reltime: '固有时显示', vectors: '引力矢量'
+  tidal: '潮汐撕裂', reltime: '固有时显示', vectors: '引力矢量', evolution: '演化'
 };
 function toggleFlag(f) {
   if (!(f in flags)) return;

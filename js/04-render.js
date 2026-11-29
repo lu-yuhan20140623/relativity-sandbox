@@ -440,10 +440,15 @@ function drawBodies() {
       ctx.fill();
       continue;
     }
-    const glowR = R * (isStarLike(b) ? 3.4 : 2.4);
+    /* 亮度只读 luminosity，不改写 glow；保持演化模块的写入边界 */
+    let lumBoost = 0;
+    if (!isBH(b) && Number.isFinite(b.luminosity)) {
+      lumBoost = clamp(Math.log10(1 + Math.max(0, b.luminosity)) / 4, 0, 1.2);
+    }
+    const glowR = R * (isStarLike(b) ? 3.4 : 2.4) * (1 + lumBoost * 0.28);
     if (glowR < 9000) {
       ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = clamp(0.55 + b.glow * 0.45, 0, 1);
+      ctx.globalAlpha = clamp(0.35 + b.glow * 0.35 + lumBoost * 0.3, 0, 1);
       ctx.drawImage(sp.glow, b._sx - glowR, b._sy - glowR, glowR * 2, glowR * 2);
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = 1;

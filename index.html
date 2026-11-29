@@ -63,6 +63,15 @@
       <div class="kv"><span>史瓦西半径 rₛ</span><b id="inspRs">—</b></div>
       <div class="kv"><span>致密度 rₛ/R</span><b id="inspCompact">—</b></div>
       <div class="kv"><span>自身固有时</span><b id="inspProper" class="rel">—</b></div>
+      <div class="panel-sub">演化读数</div>
+      <div class="kv"><span>阶段</span><b id="inspStage">—</b></div>
+      <div class="kv"><span>阶段年龄</span><b id="inspStageAge">—</b></div>
+      <div class="kv"><span>总年龄</span><b id="inspTotalAge">—</b></div>
+      <div class="kv"><span>核心温度</span><b id="inspCoreTemp">—</b></div>
+      <div class="kv"><span>光度</span><b id="inspLuminosity">—</b></div>
+      <div class="kv"><span>剩余燃料 H / 总量</span><b id="inspFuel">—</b></div>
+      <div class="kv"><span>下一阶段</span><b id="inspNextStage">—</b></div>
+      <div class="kv"><span>预计还需</span><b id="inspEta">—</b></div>
       <label class="mass-edit">质量调节 10⁻³—10⁹ · 1 M☉=5000<input type="range" id="inspMassSlider" min="-3" max="9" step="0.01" value="2"></label>
       <label class="mass-edit">密度调节 10⁻⁶—10¹²<input type="range" id="inspDensitySlider" min="-6" max="12" step="0.01" value="0.5"></label>
       <div class="panel-sub">速度矢量</div>
@@ -102,7 +111,12 @@
     <div class="stat"><span>模拟时间</span><b id="statTime">0</b></div>
     <div class="stat"><span>引力对 / 步</span><b id="statPairs">0</b></div>
     <div class="stat"><span>帧率</span><b id="statFPS">0</b></div>
+    <div class="stat"><span>超新星</span><b id="statSupernovae">0</b></div>
+    <div class="stat"><span>恒星诞生</span><b id="statBirths">0</b></div>
+    <div class="stat"><span>致密残骸</span><b id="statRemnants">0</b></div>
   </div>
+  <div class="panel-sub">演化事件</div>
+  <ul class="event-log" id="evolutionLog"></ul>
   <div class="panel-sub">洛伦兹因子 γ — β 曲线</div>
   <canvas id="relChart" aria-label="洛伦兹因子与速度比关系曲线"></canvas>
 </aside>
@@ -113,6 +127,11 @@
   <div class="speed-box">
     <div class="speed-label"><span>时间流速</span><b id="speedVal">1.0×</b></div>
     <input id="speedRange" type="range" min="0.1" max="8" step="0.1" value="1">
+  </div>
+  <div class="evolve-box">
+    <div class="speed-label"><span>演化速</span><b id="evolveVal">1× · ≈500 kyr/s</b></div>
+    <input id="evolveRange" type="range" min="0" max="9" step="0.1" value="0" aria-label="演化倍率">
+    <button id="btnInstantEvolve" class="mini-evolve">瞬时演化</button>
   </div>
   <div class="toggle-row">
     <button class="toggle on" data-flag="trails">轨迹</button>
@@ -125,6 +144,7 @@
     <button class="toggle on" data-flag="tidal">潮汐</button>
     <button class="toggle on" data-flag="reltime">固有时间</button>
     <button class="toggle" data-flag="vectors">引力矢量</button>
+    <button class="toggle on" data-flag="evolution">演化</button>
   </div>
   <button id="btnSpawn" class="spawn-btn">＋ 投放</button>
   <div class="spawn-types hidden" id="spawnTypes"></div>
@@ -166,7 +186,8 @@
     <div class="help-row"><kbd>透镜 / 潮汐</kbd><span>“透镜”弯折时空网格并把黑洞附近的背景星推开；“潮汐”让小天体进入黑洞潮汐半径后被撕碎并抛洒碎片</span></div>
     <div class="help-row"><kbd>黑洞场景</kbd><span>新增“黑洞合并”与“黑洞潮汐”预设：观察吸积盘、双极喷流和引力波涟漪</span></div>
     <div class="help-row"><kbd>V / L / T</kbd><span>切换引力矢量 / 透镜网格 / 潮汐撕裂；空格暂停，R 重置，F 聚焦</span></div>
-    <div class="help-row"><kbd>天体演化 v1.0</kbd><span>1 M☉=5000 模拟单位。13—80 M_J 为褐矮星，低于 13 M_J 降为巨行星、高于 80 M_J 升为主序星；红矮星 0.08—0.5 M☉ 只能是初始低质量恒星，禁止由降级或合并产生。主序星 0.5—8 M☉ 耗尽氢后膨胀为红巨星并抛出外层成白矮星；8—150 M☉ 蓝巨星最终超新星爆发。白矮星超过 1.44 M☉（钱德拉塞卡）坍缩为中子星，核心超过 3 M☉（TOV）必须成为黑洞。演化不可逆。</span></div>
+    <div class="help-row"><kbd>天体演化模块</kbd><span>底部「演化」开关可冻结阶段，质量/密度滑块与碰撞合并的静态重分类仍然保留。独立「演化倍率」默认 1 模拟秒≈5×10⁵ 真实年，拉到最高即瞬时演化；阶段只读取已有 τ/t，不重复计算相对论。</span></div>
+    <div class="help-row"><kbd>演化路径 v2.0</kbd><span>1 M☉=5000 模拟单位。&lt;0.08 M☉ 不点火；0.08—0.5 M☉ 红矮星缓慢冷却；0.5—8 M☉ 主序星→红巨星→行星状星云→白矮星；8—20 M☉ 红超巨星→超新星→中子星；&gt;20 M☉ 红超巨星→超新星→黑洞。白矮星超过 1.44 M☉（钱德拉塞卡）仅告警 Ia 型暴发，核心超过 3 M☉（TOV）坍缩为黑洞。全部质量分档合并进同一张表。</span></div>
     <button class="modal-close" data-close-modal>开始探索</button>
   </div>
 </div>
@@ -176,6 +197,7 @@
 
 <script src="js/01-core.js"></script>
 <script src="js/02-world.js"></script>
+<script src="js/02b-evolution.js"></script>
 <script src="js/03-physics.js"></script>
 <script src="js/04-render.js"></script>
 <script src="js/05-ui.js"></script>

@@ -180,6 +180,7 @@ function loadPreset(key) {
   world.simTime = 0;
   world.collisions = 0;
   world.preset = p.key;
+  resetEvolutionRuntime();
   selected = null;
   camera.follow = null;
   p.build();
@@ -773,11 +774,15 @@ function advance(dtReal) {
   }
   for (let s = 0; s < steps; s++) stepPhysics(h);
   /* 每个天体积累自己的固有时：靠近黑洞或高速运动时走得更慢 */
+  const dilationFactors = [];
   for (let i = 0; i < world.bodies.length; i++) {
     const b = world.bodies[i];
-    if (b.alive) b.properTime += simDt * timeFactor(b);
+    const tf = timeFactor(b);
+    dilationFactors[i] = tf;
+    if (b.alive) b.properTime += simDt * tf;
   }
-  updateStellarEvolution(simDt);
+  /* 演化模块只读取上面已算出的 τ/t，不重复求解相对论 */
+  updateCelestialEvolution(simDt, dilationFactors);
   checkTidal();
   updateTidal(dtReal, simDt);
   resolveCollisions();
