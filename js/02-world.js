@@ -213,11 +213,18 @@ function applyTypeAppearance(b, type) {
   b.glow = look.glow;
   if (isBH(b)) {
     const rs = schwarzschild(b.mass);
-    if (b.radius < rs * 1.05) {
-      b.radius = rs * 1.05;
-      b.density = b.mass / ((4 / 3) * Math.PI * Math.pow(b.radius, 3));
-    }
+    /* 保留视界下界，同时避免继承巨星/行星的巨大半径导致假黑洞 */
+    b.radius = clamp(b.radius, rs * 1.05, Math.max(rs * 1.05, rs * 4));
+    b.density = b.mass / ((4 / 3) * Math.PI * Math.pow(b.radius, 3));
     makeDisk(b);
+  } else if (type === 'whitedwarf' || type === 'neutronstar' || type === 'compact') {
+    /* 致密残骸必须按简并密度收缩，否则抛层后会留下巨星半径、致密度反而变小 */
+    const rho = type === 'neutronstar' ? EVOLVE.nsDensity : EVOLVE.wdDensity;
+    const compactR = clamp(Math.cbrt(b.mass / ((4 / 3) * Math.PI * rho)),
+      0.15, Math.max(0.15, b.radius));
+    b.radius = compactR;
+    b.density = b.mass / ((4 / 3) * Math.PI * Math.pow(compactR, 3));
+    if (b.disk) b.disk = null;
   } else if (b.disk) {
     b.disk = null;
   }

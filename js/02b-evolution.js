@@ -550,6 +550,16 @@ function stageRatio(b) {
   if (!stage) return 1;
   return evoClamp(evo.stageAge / Math.max(1e-9, stage.duration(b)), 0, 1);
 }
+/* 大步长下限制单步吸积/成长，避免行星被瞬时演化喂成黑洞 */
+function boundedGrowth(b, dt, fraction) {
+  const stage = EVOLUTION_STAGES[b.evolution && b.evolution.stage];
+  const dur = stage ? stage.duration(b) : 1;
+  return evoClamp(dt / Math.max(1e-9, dur) * fraction, 0, 0.05);
+}
+function growMassToward(b, target, growth) {
+  if (b.mass >= target || growth <= 0) return;
+  setMassSafe(b, Math.min(target, b.mass * (1 + growth)));
+}
 
 /* ---------- 阶段定义：每个阶段都有 update / canExit / onEnter / onExit ---------- */
 function makeStage(def) {
@@ -606,7 +616,9 @@ EVOLUTION_STAGES.protostar = makeStage({
     setSurface(b, 2600 + 3200 * p);
     setLuminosity(b, Math.max(0.05, mainSequenceLuminosity(b) * 3 * (1 - 0.6 * p)));
     setFuel(b, { h: 1 });
-    if (ctx.accretionRate > 0) setMassSafe(b, b.mass * (1 + ctx.accretionRate * dt * 0.05));
+    if (ctx.accretionRate > 0) {
+      growMassToward(b, EVOLVE.mainSeqMax * 2, Math.min(0.05, ctx.accretionRate * dt * 0.05));
+    }
     if (ctx.tidalStrength > 0.01 || b.evolution.spin > 0.55) b.evolution.flags.protoplanetaryDisk = true;
   },
   canExit: function (b) {
@@ -916,7 +928,9 @@ EVOLUTION_STAGES.white_dwarf = makeStage({
     evo.structure.shellBurning = false;
     setSurface(b, Math.max(3000, evo.surfTemp * cooling), false);
     setLuminosity(b, Math.max(1e-5, evo.luminosity * cooling));
-    setRadiusSafe(b, Math.max(EVOLUTION_CONFIG.minRadius * 4, b.radius));
+    const wdR = clamp(Math.cbrt(b.mass / ((4 / 3) * Math.PI * EVOLVE.wdDensity)),
+      0.15, Math.max(0.15, baselineRadius(b) * 0.2));
+    setRadiusSafe(b, wdR);
     if (ctx.accretionRate > 0) {
       const growth = Math.min(0.05, ctx.accretionRate * dt * 0.02);
       setMassSafe(b, b.mass * (1 + growth));
@@ -1077,10 +1091,11 @@ EVOLUTION_STAGES.protoplanetary_disk = makeStage({
 EVOLUTION_STAGES.planetesimals = makeStage({
   category: 'asteroid', nextStage: 'protoplanet', duration: () => yearsToSim(1e7), silent: true,
   update: function (b, dt, ctx) {
-    setMassSafe(b, b.mass * (1 + ctx.accretionRate * dt * 0.01 + dt / this.duration(b) * 0.2));
+    growMassToward(b, EVOLVE.brownMin * 0.02,
+      Math.min(0.05, ctx.accretionRate * dt * 0.01 + boundedGrowth(b, dt, 0.2)));
     setSurface(b, 500 + 800 * stageRatio(b));
   },
-  canExit: function (b) { return b.mass >= EVOLVE.brownMin * 0.01 || stageRatio(b) >= 1; },
+  canExit: function (b) { return b.mass >= EVOLVE.brownMin * 0.02 || stageRatio(b) >= 1; },
   onEnter: function () {}, onExit: function () {}
 });
 
@@ -1088,8 +1103,9 @@ EVOLUTION_STAGES.protoplanet = makeStage({
   category: 'planet', nextStage: 'planet', duration: () => yearsToSim(2e7), silent: true,
   update: function (b, dt, ctx) {
     const p = stageRatio(b);
-    setMassSafe(b, b.mass * (1 + ctx.accretionRate * dt * 0.02 + dt / this.duration(b) * 0.25));
-    setRadiusSafe(b, mainSequenceRadius(b) * 0.25 * (0.4 + 0.8 * p));
+    growMassToward(b, EVOLVE.brownMin,
+      Math.min(0.05, ctx.accretionRate * dt * 0.02 + boundedGrowth(b, dt, 0.25)));
+    setRadiusSafe(b, baselineRadius(b) * 0.25 * (0.4 + 0.8 * p));
     setSurface(b, 700 + 900 * p);
     b.evolution.structure.coreFraction = evoClamp(p * 0.6, 0, 1);
   },
@@ -1166,8 +1182,9 @@ EVOLUTION_STAGES.dead = makeStage({
 EVOLUTION_STAGES.gas_protoplanet = makeStage({
   category: 'planet', nextStage: 'gas_giant', duration: () => yearsToSim(8e6), silent: true,
   update: function (b, dt, ctx) {
-    setMassSafe(b, b.mass * (1 + ctx.accretionRate * dt * 0.03 + dt / this.duration(b) * 0.2));
-    setRadiusSafe(b, mainSequenceRadius(b) * 0.6);
+    growMassToward(b, Math.max(b.mass, EVOLVE.brownMax),
+      Math.min(0.05, ctx.accretionRate * dt * 0.03 + boundedGrowth(b, dt, 0.2)));
+    setRadiusSafe(b, baselineRadius(b) * (1 + 0.2 * stageRatio(b)));
     setSurface(b, 900 + 500 * stageRatio(b), false);
   },
   canExit: function (b) { return stageRatio(b) >= 1; },
