@@ -242,12 +242,12 @@ function spawnBalancedFragments(b, totalMass, count, color, speed, radius) {
     const dir = V3(Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th));
     const s = speed * rand(0.85, 1.15);
     pendingFragments.push({
-      mass: per, density: 1, color: color,
+      mass: per, density: 1, color: color, evolutionEjecta: true,
       position: b.position.clone().addScaled(dir, r),
       velocity: b.velocity.clone().addScaled(dir, s)
     });
     pendingFragments.push({
-      mass: per, density: 1, color: color,
+      mass: per, density: 1, color: color, evolutionEjecta: true,
       position: b.position.clone().addScaled(dir, -r),
       velocity: b.velocity.clone().addScaled(dir, -s)
     });
@@ -329,6 +329,7 @@ class Body {
     this.trailDir = null;
     this.rogueFor = 0;
     this.alive = true;
+    this.evolutionEjecta = !!opts.evolutionEjecta;
     this.glow = opts.glow !== undefined ? opts.glow : 0.5;
     this.flash = 0;
     this.orbit = null;
@@ -433,6 +434,8 @@ function resolveCollisions() {
     for (let j = i + 1; j < bodies.length; j++) {
       const b = bodies[j];
       if (!b.alive) continue;
+      /* 演化抛射物只作为视觉/质量流，不参与碰撞，避免回落到残骸上造成闪烁和反冲 */
+      if (a.evolutionEjecta || b.evolutionEjecta) continue;
       const rr = (a.radius + b.radius) * 0.88;
       if (a.position.distanceToSq(b.position) < rr * rr) {
         mergeBodies(a, b);
@@ -448,7 +451,8 @@ function resolveCollisions() {
       const f = pendingFragments[i];
       const frag = addBody({
         name: '碎片', mass: f.mass, density: f.density, color: f.color,
-        type: 'debris', glow: 0.1, position: f.position, velocity: f.velocity
+        type: 'debris', glow: 0.1, position: f.position, velocity: f.velocity,
+        evolutionEjecta: !!f.evolutionEjecta
       });
       frag.trail.push(frag.position.clone());
     }

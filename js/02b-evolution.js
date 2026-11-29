@@ -398,6 +398,27 @@ function setFuel(b, patch) {
   }
 }
 
+/* 晚期恒星连续抛射：粒子按时间冒泡，碎片按累积失质量成对释放 */
+function emitContinuousEjecta(b, lostMass, dt, color) {
+  if (!(lostMass > 0) || !b.evolution) return;
+  const evo = b.evolution;
+  evo.flags.windMassAccumulator = evoFinite(evo.flags.windMassAccumulator, 0) + lostMass;
+  evo.flags.windPuffTimer = evoFinite(evo.flags.windPuffTimer, 0) + dt;
+  if (evo.flags.windPuffTimer >= 2) {
+    evo.flags.windPuffTimer = 0;
+    spawnFlash(b.position.x, b.position.y, b.position.z, color, '#ffd479', 3);
+  }
+  const threshold = Math.max(2, evoFinite(evo.initialMass, b.mass) * 0.005);
+  let batches = 0;
+  while (evo.flags.windMassAccumulator >= threshold && batches < 2) {
+    const speed = clamp(Math.sqrt((2 * G * b.mass) / Math.max(b.radius, 0.5)) * 1.15, 10, 160);
+    const emitted = spawnBalancedFragments(b, threshold, 2, color, speed, Math.max(b.radius * 3, 4));
+    if (!emitted) { evo.flags.windMassAccumulator = 0; break; }
+    evo.flags.windMassAccumulator -= threshold;
+    batches++;
+  }
+}
+
 function reclassifyFromEvolution(b) {
   if (!b || !b.alive) return;
   evolveBody(b, true);
@@ -704,13 +725,16 @@ EVOLUTION_STAGES.red_giant = makeStage({
   category: 'star', nextStage: 'helium_burning_giant',
   duration: function (b) { return yearsToSim(2e9 / Math.pow(Math.max(0.1, massSolar(b)), 1.2)); },
   eventName: 'redGiant', notice: null,
-  update: function (b) {
+  update: function (b, dt) {
+    const evo = b.evolution;
     const p = stageRatio(b);
+    const oldMass = b.mass;
     setRadiusSafe(b, baselineRadius(b) * (4 + 26 * p));
     setSurface(b, 3600 - 400 * p);
     setLuminosity(b, Math.min(3000, baselineLuminosity(b) * (8 + 60 * p)));
     setCoreTemp(b, EVOLUTION_CONFIG.heIgnition * p);
-    setMassSafe(b, Math.max(EVOLVE.wdLimit * 0.4, b.evolution.initialMass * (1 - 0.3 * p)));
+    setMassSafe(b, Math.max(EVOLVE.wdLimit * 0.4, evo.initialMass * (1 - 0.3 * p)));
+    emitContinuousEjecta(b, Math.max(0, oldMass - b.mass), dt, '#ff9a6a');
     const inner = hasInnerBodies(b);
     if (inner) b.evolution.flags.engulfsInnerBodies = true;
   },
@@ -733,9 +757,10 @@ EVOLUTION_STAGES.helium_burning_giant = makeStage({
   category: 'star', nextStage: 'asymptotic_giant',
   duration: function (b) { return yearsToSim(5e8 / Math.pow(Math.max(0.1, massSolar(b)), 1.2)); },
   eventName: 'heliumBurning', notice: null, silent: true,
-  update: function (b) {
+  update: function (b, dt) {
     const evo = b.evolution;
     const p = stageRatio(b);
+    const oldMass = b.mass;
     const burn = evoClamp(p / Math.max(1e-9, this.duration(b) / yearsToSim(1)), 0, 1);
     setFuel(b, { he: Math.max(0, evo.fuel.he - burn), c: Math.min(1, evo.fuel.c + burn * 0.6) });
     setRadiusSafe(b, baselineRadius(b) * (18 + 12 * Math.sin(p * Math.PI * 6) ** 2 + 10 * p));
@@ -743,6 +768,8 @@ EVOLUTION_STAGES.helium_burning_giant = makeStage({
     setLuminosity(b, Math.min(5000, baselineLuminosity(b) * (60 + 90 * p)));
     setCoreTemp(b, EVOLUTION_CONFIG.heIgnition * (1.1 + 0.5 * p));
     evo.structure.shellBurning = true;
+    setMassSafe(b, Math.max(EVOLVE.wdLimit * 0.4, evo.initialMass * (1 - 0.12 * p)));
+    emitContinuousEjecta(b, Math.max(0, oldMass - b.mass), dt, '#ff9a6a');
   },
   canExit: function (b) { return b.evolution.fuel.he <= 0.08 || stageRatio(b) >= 1; },
   onEnter: function (b) {
@@ -756,9 +783,10 @@ EVOLUTION_STAGES.asymptotic_giant = makeStage({
   category: 'star', nextStage: 'white_dwarf',
   duration: function (b) { return yearsToSim(1e8 / Math.pow(Math.max(0.1, massSolar(b)), 0.8)); },
   eventName: 'planetaryNebula', notice: null,
-  update: function (b) {
+  update: function (b, dt) {
     const evo = b.evolution;
     const p = stageRatio(b);
+    const oldMass = b.mass;
     const targetCore = Math.min(EVOLVE.wdLimit * 0.92, evo.initialMass * 0.45);
     evo.structure.coreMass = targetCore;
     evo.structure.shellBurning = true;
@@ -766,6 +794,7 @@ EVOLUTION_STAGES.asymptotic_giant = makeStage({
     setSurface(b, 3300 - 300 * p);
     setLuminosity(b, Math.min(8000, baselineLuminosity(b) * (90 + 120 * p)));
     setMassSafe(b, Math.max(targetCore, evo.initialMass * (1 - 0.55 * p)));
+    emitContinuousEjecta(b, Math.max(0, oldMass - b.mass), dt, '#ff9a6a');
   },
   canExit: function (b) { return b.mass <= b.evolution.structure.coreMass * 1.2 || stageRatio(b) >= 1; },
   onEnter: function (b) {
@@ -773,7 +802,8 @@ EVOLUTION_STAGES.asymptotic_giant = makeStage({
     setSurface(b, 3300, true);
   },
   onExit: function (b) {
-    shedEnvelope(b);
+    /* 质量已在阶段内连续抛完，这里只做收尾闪光，不再一次性生成大批碎片 */
+    spawnFlash(b.position.x, b.position.y, b.position.z, '#ff9a6a', '#ffd479', 8);
     pushEvolutionEvent({
       time: world.simTime, bodyId: b.id, bodyName: b.name, category: 'star',
       fromStage: 'asymptotic_giant', toStage: 'white_dwarf', eventName: 'planetaryNebula',
@@ -786,13 +816,15 @@ EVOLUTION_STAGES.red_supergiant = makeStage({
   category: 'star', nextStage: 'advanced_burning',
   duration: function (b) { return yearsToSim(2e7 / Math.pow(Math.max(1, massSolar(b)), 0.5)); },
   eventName: 'redSupergiant', notice: null,
-  update: function (b) {
+  update: function (b, dt) {
     const p = stageRatio(b);
+    const oldMass = b.mass;
     setRadiusSafe(b, baselineRadius(b) * (30 + 80 * p));
     setSurface(b, 3500 - 500 * p);
     setLuminosity(b, Math.min(1e5, baselineLuminosity(b) * (100 + 300 * p)));
     setCoreTemp(b, EVOLUTION_CONFIG.heIgnition * (1 + 5 * p));
     setMassSafe(b, Math.max(EVOLVE.wdLimit, b.evolution.initialMass * (1 - 0.18 * p)));
+    emitContinuousEjecta(b, Math.max(0, oldMass - b.mass), dt, '#ffb37a');
   },
   canExit: function (b) { return b.evolution.coreTemp >= EVOLUTION_CONFIG.advancedIgnition || stageRatio(b) >= 1; },
   onEnter: function (b) {
@@ -893,7 +925,7 @@ EVOLUTION_STAGES.supernova = makeStage({
     const p = stageRatio(b);
     setLuminosity(b, Math.max(0.01, 1e10 * Math.exp(-6 * p)));
     setSurface(b, Math.max(3000, 1e6 * Math.exp(-5 * p)));
-    setRadiusSafe(b, EVOLUTION_CONFIG.maxRadius);
+    /* 超新星抛层用粒子表现，不再把残骸半径撑到 5000 */
   },
   canExit: function (b) { return stageRatio(b) >= 1; },
   exitStage: function (b) { return fallbackStageFor(b); },
