@@ -7,6 +7,7 @@ const EVOLUTION_CONFIG = {
   defaultSpeed: 1,
   maxSpeed: 1e9,
   maxDt: 0.5,
+  radiusContractionSeconds: 8,
   minDilation: 0.02,
   maxDilation: 1,
   minMass: 0.001,
@@ -139,6 +140,7 @@ function makeEvolutionState(b, opts) {
     bField: stage === 'neutron_star' ? 1e12 : (stage === 'white_dwarf' ? 1e5 : 0),
     nextStage: '',
     flags: {},
+    contraction: null,
     history: [],
     warnings: [],
     stableFallback: false,
@@ -197,6 +199,16 @@ function mergeEvolutionState(target, src) {
         target.flags[k] = src.flags[k];
       }
     }
+  }
+  if (src.contraction && typeof src.contraction === 'object') {
+    const c = {
+      active: !!src.contraction.active,
+      from: evoFinite(src.contraction.from, 0),
+      target: evoFinite(src.contraction.target, 0),
+      elapsed: evoFinite(src.contraction.elapsed, 0),
+      duration: evoFinite(src.contraction.duration, 0)
+    };
+    target.contraction = c.active && c.from > 0 && c.target > 0 && c.duration > 0 ? c : null;
   }
   if (Array.isArray(src.history)) target.history = src.history.slice(-EVOLUTION_CONFIG.maxHistory);
   if (Array.isArray(src.warnings)) target.warnings = src.warnings.slice(-EVOLUTION_CONFIG.maxWarnings);
@@ -257,6 +269,7 @@ function snapshotStable(b) {
 function stableFallback(b, reason) {
   const evo = b && b.evolution;
   if (!evo) return;
+  evo.contraction = null;
   const s = evo.lastStable;
   if (s && EVOLUTION_STAGES[s.stage]) {
     evo.stage = s.stage;
@@ -341,6 +354,16 @@ function sanitizeEvolutionState(b) {
   if (!Array.isArray(evo.warnings)) evo.warnings = [];
   if (!evo.flags || typeof evo.flags !== 'object') evo.flags = {};
   if (!evo.structure || typeof evo.structure !== 'object') evo.structure = {};
+  if (evo.contraction && typeof evo.contraction === 'object') {
+    const c = evo.contraction;
+    if (!c.active) evo.contraction = null;
+    else {
+      c.from = evoClamp(evoFinite(c.from, 0), EVOLUTION_CONFIG.minRadius, EVOLUTION_CONFIG.maxRadius);
+      c.target = evoClamp(evoFinite(c.target, 0), EVOLUTION_CONFIG.minRadius, EVOLUTION_CONFIG.maxRadius);
+      c.elapsed = evoClamp(evoFinite(c.elapsed, 0), 0, 1e6);
+      c.duration = evoClamp(evoFinite(c.duration, 0), 1e-3, 1e6);
+    }
+  } else evo.contraction = null;
   if (bad) stableFallback(b, '演化数值安全兜底');
 }
 
@@ -367,6 +390,40 @@ function setRadiusSafe(b, value) {
   b.radius = r;
   const d = b.mass / ((4 / 3) * Math.PI * Math.pow(r, 3));
   b.density = evoClamp(d, 1e-6, EVOLUTION_CONFIG.maxDensity);
+}
+
+/* 阶段切换导致的显著缩小按演化时间平滑过渡，避免一帧内从巨星缩成致密残骸 */
+function startRadiusContraction(b, targetRadius, duration) {
+  const evo = b && b.evolution;
+  const target = evoFinite(targetRadius, 0);
+  if (!evo || target <= 0) return;
+  const from = evoFinite(b.radius, target);
+  if (from <= target * 1.02) {
+    evo.contraction = null;
+    setRadiusSafe(b, target);
+    return;
+  }
+  evo.contraction = {
+    active: true,
+    from: from,
+    target: evoClamp(target, EVOLUTION_CONFIG.minRadius, EVOLUTION_CONFIG.maxRadius),
+    elapsed: 0,
+    duration: evoClamp(evoFinite(duration, EVOLUTION_CONFIG.radiusContractionSeconds), 0.1, 60)
+  };
+}
+function applyRadiusContraction(b, dt) {
+  const evo = b && b.evolution;
+  const c = evo && evo.contraction;
+  if (!c || !c.active) return false;
+  c.elapsed = evoClamp(c.elapsed + Math.max(0, evoFinite(dt, 0)), 0, c.duration);
+  const p = c.duration > 0 ? c.elapsed / c.duration : 1;
+  const eased = p * p * (3 - 2 * p);
+  setRadiusSafe(b, lerp(c.from, c.target, eased));
+  if (p >= 1) {
+    setRadiusSafe(b, c.target);
+    evo.contraction = null;
+  }
+  return true;
 }
 
 function setSurface(b, kelvin, applyColor) {
@@ -430,6 +487,7 @@ function transitionStage(b, to, reason, payload) {
   if (!evo || !EVOLUTION_STAGES[to]) return false;
   const from = evo.stage;
   if (from === to || evo.transitionFrame === evolutionFrameId) return false;
+  const radiusBefore = evoFinite(b.radius, 0);
   const recent = evo.history.slice(-3).some(h => h.toStage === to || h.fromStage === to);
   if (recent) {
     warnEvolution(b, '检测到阶段循环切换，已保持上一稳定阶段', 'stable_fallback');
@@ -446,6 +504,12 @@ function transitionStage(b, to, reason, payload) {
   const toStage = EVOLUTION_STAGES[to];
   if (toStage.onEnter) toStage.onEnter(b, from, reason, payload);
   reclassifyFromEvolution(b);
+  /* 分类仍走唯一入口；这里只把突然变小的半径还原并交给平滑收缩处理 */
+  if (radiusBefore > 0 && b.radius < radiusBefore * 0.8) {
+    const targetRadius = b.radius;
+    setRadiusSafe(b, radiusBefore);
+    startRadiusContraction(b, targetRadius, EVOLUTION_CONFIG.radiusContractionSeconds);
+  }
   const event = {
     time: world.simTime, bodyId: b.id, bodyName: b.name, category: evo.category,
     fromStage: from, toStage: to, eventName: toStage.eventName || 'transition',
@@ -1347,6 +1411,7 @@ function updateCelestialEvolution(simDt, dilationFactors) {
       if (!stage) break;
       const ctx = getEvolutionContext(b, tf);
       stage.update(b, effectiveDt, ctx);
+      applyRadiusContraction(b, effectiveDt);
       if (!stage.canExit(b, effectiveDt, ctx)) break;
       const next = stage.exitStage(b, ctx);
       if (!next || !EVOLUTION_STAGES[next]) break;
@@ -1424,6 +1489,13 @@ function exportEvolutionState(evo, round) {
     bField: r(evoFinite(evo.bField, 0)),
     nextStage: evo.nextStage || '',
     flags: Object.assign({}, evo.flags || {}),
+    contraction: evo.contraction ? {
+      active: !!evo.contraction.active,
+      from: r(evoFinite(evo.contraction.from, 0)),
+      target: r(evoFinite(evo.contraction.target, 0)),
+      elapsed: r(evoFinite(evo.contraction.elapsed, 0)),
+      duration: r(evoFinite(evo.contraction.duration, 0))
+    } : null,
     history: (evo.history || []).slice(-12),
     warnings: (evo.warnings || []).slice(-4),
     stableFallback: !!evo.stableFallback,
